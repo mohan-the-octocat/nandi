@@ -28,6 +28,7 @@ if plugin_root not in sys.path:
   sys.path.insert(0, plugin_root)
 
 from src.hooks.hook_base import AntigravityHookBase
+from src.model_armor import client as ma_client_module
 from src.model_armor.client import ModelArmorClient
 
 
@@ -171,10 +172,15 @@ class TestWindowsInstallerAndRuntime(unittest.TestCase):
        the future, the script body contains zero non-ASCII bytes (`>= 0x80`),
        so `cp1252` decoding can never synthesize smart quotes (`0x93`/`0x94`).
     """
-    ps1_files = [
-        os.path.join(repo_root, "AGY-Plugin", "bin", "install-nandi.ps1"),
-        os.path.join(repo_root, "GCP", "bin", "setup-model-armor.ps1"),
-    ]
+    ps1_files = []
+    for search_root in (
+        os.path.join(repo_root, "AGY-Plugin", "bin"),
+        os.path.join(repo_root, "GCP", "bin"),
+    ):
+      for dirpath, _, filenames in os.walk(search_root):
+        for fn in sorted(filenames):
+          if fn.endswith(".ps1"):
+            ps1_files.append(os.path.join(dirpath, fn))
     for path in ps1_files:
       with open(path, "rb") as f:
         raw = f.read()
@@ -509,10 +515,135 @@ class TestWindowsInstallerAndRuntime(unittest.TestCase):
           "GOOGLE_APPLICATION_CREDENTIALS": adc_file,
       }
       with patch.dict(os.environ, env_overrides, clear=False):
-        with patch.dict(sys.modules, {"google": None, "google.auth": None}):
+        with patch.object(ma_client_module, "google_auth", None), patch.object(
+            ma_client_module, "google_auth_requests", None
+        ):
           with patch("urllib.request.urlopen", return_value=fake_resp):
             token = client._get_auth_token()
             self.assertEqual(token, "mock-stdlib-refreshed-token")
+
+  def test_shared_user_sync_and_offline_bundler_chassis(self):
+    bin_dir = os.path.join(repo_root, "AGY-Plugin", "bin")
+    with open(os.path.join(bin_dir, "sync-user-nandi.ps1"), "r", encoding="utf-8-sig") as f:
+      sync_text = f.read()
+    with open(os.path.join(bin_dir, "build-offline-bundle.ps1"), "r", encoding="utf-8-sig") as f:
+      bundle_text = f.read()
+
+    sync_non_comment = "\n".join(
+        line for line in sync_text.splitlines() if not line.lstrip().startswith("#")
+    )
+    self.assertIn("UTF8Encoding($false)", sync_text)
+    self.assertIn("FSI_AUDIT_LOG_PATH", sync_text)
+    self.assertIn("[System.UnauthorizedAccessException]", sync_text)
+    self.assertNotIn("SetEnvironmentVariable(", sync_non_comment)
+    self.assertIn("0x0002", sync_non_comment)
+    self.assertNotIn("$env:TEMP", sync_text)
+    self.assertIn("refresh_adc_token.py", sync_text)
+    self.assertIn("channels\\sync-$ModeSlug.ps1", sync_text)
+
+    self.assertIn('@(".venv", "logs")', bundle_text)
+    self.assertIn('"__pycache__"', bundle_text)
+    self.assertIn("StartsWith($FullPluginRoot", bundle_text)
+    self.assertNotIn("csc.exe", bundle_text)
+    self.assertNotIn("CompileHelpers", bundle_text)
+
+  def test_enterprise_installer_chassis_contracts_and_schema(self):
+    install_path = os.path.join(
+        repo_root, "AGY-Plugin", "bin", "install-enterprise-windows.ps1"
+    )
+    with open(install_path, "r", encoding="utf-8-sig") as f:
+      install_text = f.read()
+
+    install_non_comment = "\n".join(
+        line for line in install_text.splitlines() if not line.lstrip().startswith("#")
+    )
+    for sid in ("*S-1-5-18", "*S-1-5-32-544", "*S-1-5-32-545"):
+      self.assertIn(sid, install_text)
+    self.assertIn("UTF8Encoding($false)", install_text)
+    self.assertIn('"/S"', install_text)
+    self.assertNotIn("/VERYSILENT", install_text)
+    self.assertIn("-AllowStartIfOnBatteries", install_non_comment)
+    self.assertIn("-DontStopIfGoingOnBatteries", install_non_comment)
+    self.assertIn("-ExecutionTimeLimit (New-TimeSpan -Minutes 5)", install_non_comment)
+    self.assertNotIn("MaxValue", install_non_comment)
+    self.assertNotIn("-RepetitionDuration", install_non_comment)
+    self.assertNotIn("schtasks", install_non_comment.lower())
+    self.assertIn(r"Cert:\LocalMachine\Root", install_text)
+    self.assertIn("$CustomCaPemPath", install_text)
+    self.assertIn("combined-ca-bundle.pem", install_text)
+    self.assertIn("REQUESTS_CA_BUNDLE", install_text)
+    self.assertIn("SSL_CERT_FILE", install_text)
+    self.assertIn("function Invoke-Icacls", install_text)
+    self.assertIn("*S-1-3-0:(OI)(CI)(IO)F", install_text)
+    self.assertIn("*S-1-5-32-545:(RX,WD,AD)", install_text)
+    self.assertIn('"/deny", "*S-1-5-32-545:(DE)"', install_text)
+    self.assertNotIn("Select-Object -First", install_non_comment)
+    self.assertNotIn("SetEnvironmentVariable(", install_non_comment)
+    self.assertNotIn("$env:TEMP", install_text)
+    self.assertNotIn("pyyaml", install_non_comment)
+    self.assertIn("channels\\install-$ModeSlug.ps1", install_text)
+
+    self.assertIn("function Remove-DirectoryTreeSafe", install_text)
+    self.assertIn("function Initialize-AntigravityPolicyDir", install_text)
+    self.assertIn("function Test-AdminSettingsObject", install_text)
+    self.assertIn("GetFileSystemInfos()", install_non_comment)
+    self.assertIn("[System.IO.Directory]::Delete($Path, $false)", install_non_comment)
+    self.assertIn("[System.IO.File]::Delete($Path)", install_non_comment)
+    self.assertIn("[System.IO.FileAttributes]::ReparsePoint", install_non_comment)
+    self.assertNotIn("Remove-Item -Path $Path -Recurse", install_non_comment)
+    self.assertNotIn("Get-ChildItem -Recurse", install_non_comment)
+    self.assertIn('"S-1-5-18", "S-1-5-32-544"', install_non_comment)
+    self.assertIn("[switch]$DisableMarketplace", install_text)
+    self.assertIn("[switch]$SkipAdminSettings", install_text)
+    self.assertIn("Cannot combine -SkipAdminSettings with -DisableMarketplace", install_text)
+    self.assertIn('$AdminSettings["caCertPath"] = $CombinedCaPath', install_non_comment)
+    self.assertIn('$AdminSettings["authControls"]["wifProvider"] = $WifProviderName', install_non_comment)
+    self.assertIn('$AdminSettings["authControls"]["disableConsumerLogin"] = $true', install_non_comment)
+    self.assertIn('$AdminSettings["pluginControls"]["pluginsDisabled"] = ([bool]$DisableMarketplace) -or $ExistingPluginsDisabled', install_non_comment)
+    self.assertIn('$AdminSettings["pluginControls"]["marketplaceDisabled"] = ([bool]$DisableMarketplace) -or $ExistingMarketplaceDisabled', install_non_comment)
+    self.assertIn("require all three of gcpProjectId, gcpLocation (global|us|eu), and licenseType (enterprise|paygo)", install_text)
+    self.assertIn("gateway.enabled=true alongside -AuthMode WorkforceOIDC", install_text)
+    self.assertIn('PrependPath=0', install_non_comment)
+    self.assertNotIn('PrependPath=1', install_non_comment)
+    self.assertIn('Include_launcher=0', install_non_comment)
+    self.assertIn('InstallLauncherAllUsers=0', install_non_comment)
+    self.assertIn(r'$BundledPythonDir = "C:\Program Files\NandiPython"', install_text)
+    self.assertIn('TargetDir=`"$BundledPythonDir`"', install_non_comment)
+    self.assertNotIn('"TargetDir=$BundledPythonDir"', install_non_comment)
+    self.assertIn(r'HKLM:\SOFTWARE\Python\PythonCore', install_text)
+    self.assertIn('($MinorInt -lt 9)', install_text)
+    self.assertIn('function Get-RequiredWheelPythonInfo', install_text)
+    self.assertNotIn('-NeedCryptography', install_non_comment)
+    top_param = re.search(r"^param\(\r?\n(.*?)\r?\n\)", install_text, re.MULTILINE | re.DOTALL)
+    self.assertIsNotNone(top_param)
+    self.assertNotIn('[Parameter(Mandatory = $true)]', top_param.group(1))
+    self.assertIn('function Show-Usage', install_text)
+    self.assertIn('function Read-RequiredParam', install_text)
+    self.assertIn('[Environment]::UserInteractive', install_non_comment)
+    self.assertIn('^-NonI', install_non_comment)
+    self.assertIn('Checked Python installations (all incompatible):', install_text)
+    self.assertIn('Offline pip install failed (exit $LASTEXITCODE) using $PythonInfo', install_text)
+    self.assertIn('New-Object -ComObject WScript.Shell', install_non_comment)
+    self.assertIn(r'Microsoft\Windows\Start Menu\Programs', install_non_comment)
+    self.assertIn('Antigravity.lnk', install_non_comment)
+
+    bundle_path = os.path.join(repo_root, "AGY-Plugin", "bin", "build-offline-bundle.ps1")
+    with open(bundle_path, "r", encoding="utf-8-sig") as f:
+      bundle_text = f.read()
+    self.assertIn("python-amd64.exe", bundle_text)
+
+    with open(os.path.join(plugin_root, "hooks.json"), "r", encoding="utf-8") as f:
+      plugin_hooks = json.load(f)
+    self.assertEqual(
+        sorted(plugin_hooks["fsi-model-armor-guard"]),
+        ["PostInvocation", "PreInvocation", "PreToolUse", "enabled"],
+    )
+    hooks_block = re.search(r"\$GoldenHooksObj = @\{\n(.*?)\n\}\n", install_text, re.DOTALL)
+    self.assertIsNotNone(hooks_block)
+    hooks_text = hooks_block.group(1)
+    self.assertEqual(hooks_text.count('type = "command"'), 3)
+    for event in ("pre_invocation", "pre_tool_use", "post_invocation"):
+      self.assertEqual(hooks_text.count(f"--event={event}"), 1)
 
 
 if __name__ == "__main__":

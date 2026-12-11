@@ -85,3 +85,33 @@ Execute the comprehensive test runner:
 ```bash
 python3 tests/run_all_tests.py
 ```
+
+---
+
+## 5. Enterprise Windows MDM Rollout (Intune / SCCM)
+
+For zero-touch enterprise rollouts on Windows laptops without developer-side installation or `gcloud`, download **`nandi-enterprise-mdm-windows.zip`** from the release assets (or use `AGY-Plugin/bin/` from a repository checkout):
+
+1. **Build the offline bundle** on an admin workstation:
+   ```powershell
+   .\AGY-Plugin\bin\build-offline-bundle.ps1 -OutputDir .\nandi-mdm-bundle
+   ```
+
+   - **Architecture 1 (`-AuthMode WorkforceOIDC`)**: Workforce Identity Federation via silent corporate SSO (`S-1-5-4` user-session refresh task via `sync-user-nandi.ps1` writing `%LOCALAPPDATA%\Nandi\cache\access_token`). Requires an explicit token source:
+     - **Windows WAM (Recommended)**: pass `-EntraTenantId <TID> -EntraClientId <CID>` (uses bundled `get_entra_token.py` + `msal[broker]` with TPM-bound PRT and automatic `claims_challenge` cache-bypass retry on stale `id_token`s; keeps `Allow public client flows = No`).
+     - **Bring Your Own Auth / Pilot**: pass `-IdpTokenExecutable <CMD>` (space-free path outside `C:\ProgramData\Nandi` outputting AIP-4117 JSON) or `-IdpTokenFile <PATH>` (pilot static JWT file).
+     - **Split SAML Antigravity SSO + OIDC Nandi Pool**: pass `-NandiWifProvider <OIDC_PROVIDER>` to point `cred-config.template.json` at a dedicated OIDC Workforce Pool/provider while keeping `-WifProvider` pinned to your existing SAML provider in `admin_settings.json`.
+   - **Extended Workforce Pool Sessions & GA MDM Coexistence**:
+     - Pass `-TokenSessionMinutes` (15–720, default `60`) and `-RefreshIntervalMinutes` (5–360, default `25`; max `<= session/2` for `>60m`, capped at 60m/45m for `WorkloadX509`) to keep the Scheduled Task and `config.yaml`'s `token_file_max_age_seconds` in sync with your Workforce Pool `--session-duration`.
+     - `install-enterprise-windows.ps1` safely deep-merges existing Antigravity GA MDM `C:\ProgramData\Antigravity\admin_settings.json` settings (`proxy`, `agentControls`, `authControls`, stricter `pluginControls`), or pass `-SkipAdminSettings` to validate an Intune-managed `admin_settings.json` read-only without modifying it.
+
+2. **Corporate TLS Inspection Proxy Root CA**:
+   - By default, `install-enterprise-windows.ps1` merges `Cert:\LocalMachine\Root` with `certifi` into `C:\ProgramData\Nandi\certs\combined-ca-bundle.pem` and sets `caCertPath`, `REQUESTS_CA_BUNDLE`, and `SSL_CERT_FILE`.
+   - Pass `-CustomCaPemPath .\corp-root-ca.pem` to merge an explicit Root CA PEM file instead.
+
+3. **Deploy as `SYSTEM` via Intune or SCCM** using `install-enterprise-windows.ps1` with one of the installed credential channels:
+   - **Architecture 2, Option 2A (`-AuthMode WorkloadX509 -ServiceAccountEmail <sa>`)**: Machine X.509 certificate + service account impersonation (`NT AUTHORITY\SYSTEM` refresh task via `refresh-mtls-system.ps1` writing `C:\ProgramData\Nandi\cache\access_token`). Uses `Cert:\LocalMachine\My` natively via `mtls-sts-common.ps1` by default, or pass `-MachineCertPath` and `-MachineKeyPath` (outside `C:\ProgramData\Nandi` and `C:\Program Files\Nandi`) for PEM mode.
+   - **Architecture 2, Option 2B (`-AuthMode WorkloadX509`, omitting `-ServiceAccountEmail`)**: Direct per-user X.509 Workload Identity Federation against `Cert:\CurrentUser\My` (`S-1-5-4` user-session task via `sync-user-nandi.ps1 -AuthMode WorkloadX509User` writing `%LOCALAPPDATA%\Nandi\cache\access_token`).
+   - Architecture 2 requires `-WorkloadAudience` (and `-IssuingCaCert .\corp-pki-issuing.crt` when staging `inter.crt` in `build-offline-bundle.ps1`).
+
+
